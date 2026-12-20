@@ -1,0 +1,459 @@
+name: Build Custom SMS to Bale APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Android App Source
+        run: |
+          mkdir -p app/src/main/java/com/custom/smsbale
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "SmsToBale"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.5.0' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.custom.smsbale'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.custom.smsbale"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.hardware.telephony" android:required="false" />
+              <uses-permission android:name="android.permission.RECEIVE_SMS" />
+              <uses-permission android:name="android.permission.READ_SMS" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="انتقال پیامک به بله"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".KeepAliveService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="dataSync" />
+
+                  <receiver
+                      android:name=".SmsReceiver"
+                      android:enabled="true"
+                      android:exported="true"
+                      android:permission="android.permission.BROADCAST_SMS">
+                      <intent-filter android:priority="2147483647">
+                          <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+                      </intent-filter>
+                  </receiver>
+
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/custom/smsbale/KeepAliveService.kt
+          package com.custom.smsbale
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Intent
+          import android.os.Build
+          import android.os.IBinder
+
+          class KeepAliveService : Service() {
+              override fun onCreate() {
+                  super.onCreate()
+                  val channelId = "sms_bale_keep_alive"
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      val channel = NotificationChannel(
+                          channelId,
+                          "سرویس انتقال پیامک به بله",
+                          NotificationManager.IMPORTANCE_LOW
+                      )
+                      val manager = getSystemService(NotificationManager::class.java)
+                      manager.createNotificationChannel(channel)
+                  }
+                  val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      Notification.Builder(this, channelId)
+                  } else {
+                      @Suppress("DEPRECATION")
+                      Notification.Builder(this)
+                  }
+                  val notification = builder
+                      .setContentTitle("انتقال خودکار پیامک فعال است")
+                      .setContentText("آماده ارسال پیامک‌ها به بله حتی در حالت قفل گوشی")
+                      .setSmallIcon(android.R.drawable.ic_dialog_email)
+                      .setOngoing(true)
+                      .build()
+
+                  startForeground(1001, notification)
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  return START_STICKY
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/custom/smsbale/BootReceiver.kt
+          package com.custom.smsbale
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+                      val prefs = context.getSharedPreferences("bale_sms_prefs", Context.MODE_PRIVATE)
+                      if (prefs.getBoolean("enabled", true)) {
+                          val serviceIntent = Intent(context, KeepAliveService::class.java)
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                              context.startForegroundService(serviceIntent)
+                          } else {
+                              context.startService(serviceIntent)
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/custom/smsbale/SmsReceiver.kt
+          package com.custom.smsbale
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.os.PowerManager
+          import android.provider.Telephony
+          import org.json.JSONObject
+          import java.io.OutputStreamWriter
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.concurrent.Executors
+
+          class SmsReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+
+                  val prefs = context.getSharedPreferences("bale_sms_prefs", Context.MODE_PRIVATE)
+                  val isEnabled = prefs.getBoolean("enabled", true)
+                  val targetSendersRaw = prefs.getString("target_sender", "")?.trim().orEmpty()
+                  val botToken = prefs.getString("bot_token", "")?.trim().orEmpty()
+                  val chatId = prefs.getString("chat_id", "")?.trim().orEmpty()
+
+                  if (!isEnabled || targetSendersRaw.isEmpty() || botToken.isEmpty() || chatId.isEmpty()) return
+
+                  val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+                  if (messages.isNullOrEmpty()) return
+
+                  val sender = messages[0].displayOriginatingAddress ?: return
+                  val fullBody = messages.joinToString(separator = "") { it.messageBody ?: "" }
+
+                  val normalizedSender = sender.replace(" ", "").replace("-", "").lowercase()
+                  val allowedSenders = targetSendersRaw.split(",")
+                      .map { it.trim().replace(" ", "").replace("-", "").lowercase() }
+                      .filter { it.isNotEmpty() }
+
+                  val isMatch = allowedSenders.any { target ->
+                      target == "*" || normalizedSender == target || normalizedSender.endsWith(target)
+                  }
+                  if (!isMatch) return
+
+                  val pendingResult = goAsync()
+                  val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                  val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmsToBale::SmsWakeLock")
+                  wakeLock.acquire(25_000L)
+
+                  Executors.newSingleThreadExecutor().execute {
+                      try {
+                          val formattedText = "📩 پیامک جدید از: $sender\n\n$fullBody"
+                          sendToBaleWithRetry(botToken, chatId, formattedText)
+                      } finally {
+                          if (wakeLock.isHeld) wakeLock.release()
+                          pendingResult.finish()
+                      }
+                  }
+              }
+
+              companion object {
+                  fun sendToBaleWithRetry(botToken: String, chatId: String, text: String): Boolean {
+                      repeat(3) { attempt ->
+                          if (sendToBale(botToken, chatId, text)) return true
+                          if (attempt < 2) Thread.sleep(2500L)
+                      }
+                      return false
+                  }
+
+                  fun sendToBale(botToken: String, chatId: String, text: String): Boolean {
+                      return try {
+                          val url = URL("https://tapi.bale.ai/bot$botToken/sendMessage")
+                          val conn = (url.openConnection() as HttpURLConnection).apply {
+                              requestMethod = "POST"
+                              setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                              connectTimeout = 10000
+                              readTimeout = 10000
+                              doOutput = true
+                          }
+                          val payload = JSONObject().apply {
+                              put("chat_id", chatId)
+                              put("text", text)
+                          }
+                          OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                              writer.write(payload.toString())
+                              writer.flush()
+                          }
+                          val code = conn.responseCode
+                          conn.disconnect()
+                          code in 200..299
+                      } catch (e: Exception) {
+                          false
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/custom/smsbale/MainActivity.kt
+          package com.custom.smsbale
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.PowerManager
+          import android.provider.Settings
+          import android.view.View
+          import android.widget.*
+          import java.util.concurrent.Executors
+
+          class MainActivity : Activity() {
+              @SuppressLint("BatteryLife")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val prefs = getSharedPreferences("bale_sms_prefs", Context.MODE_PRIVATE)
+                  val scrollView = ScrollView(this)
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(48, 48, 48, 48)
+                  }
+
+                  val switchEnabled = Switch(this).apply {
+                      text = "فعال بودن انتقال خودکار پیامک"
+                      isChecked = prefs.getBoolean("enabled", true)
+                      textSize = 17f
+                  }
+
+                  val inputSender = EditText(this).apply {
+                      hint = "سرشماره مبدا (مثلاً 30001234 یا نام بانک)"
+                      setText(prefs.getString("target_sender", ""))
+                  }
+
+                  val inputToken = EditText(this).apply {
+                      hint = "توکن بازوی بله (Bot Token)"
+                      setText(prefs.getString("bot_token", ""))
+                  }
+
+                  val inputChatId = EditText(this).apply {
+                      hint = "شناسه چت یا گروه بله (Chat ID)"
+                      setText(prefs.getString("chat_id", ""))
+                  }
+
+                  val btnSave = Button(this).apply {
+                      text = "ذخیره و فعال‌سازی سرویس پس‌زمینه"
+                      setOnClickListener {
+                          val enabled = switchEnabled.isChecked
+                          prefs.edit()
+                              .putBoolean("enabled", enabled)
+                              .putString("target_sender", inputSender.text.toString().trim())
+                              .putString("bot_token", inputToken.text.toString().trim())
+                              .putString("chat_id", inputChatId.text.toString().trim())
+                              .apply()
+                          updateServiceState(enabled)
+                          Toast.makeText(this@MainActivity, "تنظیمات ذخیره و سرویس اجرا شد", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+
+                  val btnTest = Button(this).apply {
+                      text = "ارسال پیام آزمایشی به بله"
+                      setOnClickListener {
+                          val token = inputToken.text.toString().trim()
+                          val chatId = inputChatId.text.toString().trim()
+                          if (token.isEmpty() || chatId.isEmpty()) {
+                              Toast.makeText(this@MainActivity, "ابتدا توکن و Chat ID را وارد کنید", Toast.LENGTH_SHORT).show()
+                              return@setOnClickListener
+                          }
+                          Executors.newSingleThreadExecutor().execute {
+                              val ok = SmsReceiver.sendToBale(token, chatId, "✅ اپلیکیشن اختصاصی با موفقیت به بله متصل شد.")
+                              runOnUiThread {
+                                  val msg = if (ok) "پیام آزمایشی در بله ارسال شد!" else "خطا در ارسال؛ توکن، Chat ID و اینترنت را بررسی کنید."
+                                  Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                              }
+                          }
+                      }
+                  }
+
+                  val btnPerm = Button(this).apply {
+                      text = "۱. اعطای دسترسی پیامک و اعلان"
+                      setOnClickListener { requestNeededPermissions() }
+                  }
+
+                  val btnBattery = Button(this).apply {
+                      text = "۲. حذف محدودیت باتری (ضروری برای حالت قفل)"
+                      setOnClickListener {
+                          val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                          if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                              val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                  data = Uri.parse("package:$packageName")
+                              }
+                              startActivity(intent)
+                          } else {
+                              Toast.makeText(this@MainActivity, "محدودیت باتری از قبل برداشته شده است", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  }
+
+                  layout.addView(switchEnabled)
+                  layout.addView(inputSender)
+                  layout.addView(inputToken)
+                  layout.addView(inputChatId)
+                  layout.addView(btnSave)
+                  layout.addView(btnTest)
+                  layout.addView(btnPerm)
+                  layout.addView(btnBattery)
+
+                  scrollView.addView(layout)
+                  setContentView(scrollView)
+
+                  requestNeededPermissions()
+                  if (switchEnabled.isChecked) updateServiceState(true)
+              }
+
+              private fun updateServiceState(enabled: Boolean) {
+                  val serviceIntent = Intent(this, KeepAliveService::class.java)
+                  if (enabled) {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          startForegroundService(serviceIntent)
+                      } else {
+                          startService(serviceIntent)
+                      }
+                  } else {
+                      stopService(serviceIntent)
+                  }
+              }
+
+              private fun requestNeededPermissions() {
+                  val perms = mutableListOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      perms.add("android.permission.POST_NOTIFICATIONS")
+                  }
+                  val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                  if (missing.isNotEmpty()) {
+                      requestPermissions(missing.toTypedArray(), 101)
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmsToBale-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
