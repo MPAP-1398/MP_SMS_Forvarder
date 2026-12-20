@@ -61,8 +61,8 @@ jobs:
                   applicationId "com.custom.smsbale"
                   minSdk 24
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 3
+                  versionName "3.0"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -91,7 +91,7 @@ jobs:
 
               <application
                   android:allowBackup="true"
-                  android:label="انتقال پیامک به بله"
+                  android:label="انتقال هوشمند پیامک"
                   android:supportsRtl="true"
                   android:theme="@android:style/Theme.Material.Light.DarkActionBar">
 
@@ -132,6 +132,111 @@ jobs:
           </manifest>
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/custom/smsbale/ForwardRule.kt
+          package com.custom.smsbale
+
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.util.UUID
+
+          data class ForwardRule(
+              val id: String = UUID.randomUUID().toString(),
+              val title: String,
+              val platform: String = "BALE", // BALE, TELEGRAM, WHATSAPP
+              val senders: String,
+              val credential1: String, // Bot Token (Bale/Telegram) or Phone (WhatsApp)
+              val credential2: String, // Chat ID (Bale/Telegram) or API Key (WhatsApp)
+              val enabled: Boolean = true
+          ) {
+              fun platformLabel(): String = when (platform) {
+                  "TELEGRAM" -> "تلگرام (Telegram)"
+                  "WHATSAPP" -> "واتس‌اپ (WhatsApp)"
+                  else -> "بله (Bale)"
+              }
+
+              fun toJson(): JSONObject = JSONObject().apply {
+                  put("id", id)
+                  put("title", title)
+                  put("platform", platform)
+                  put("senders", senders)
+                  put("credential1", credential1)
+                  put("credential2", credential2)
+                  put("enabled", enabled)
+              }
+
+              companion object {
+                  fun fromJson(obj: JSONObject): ForwardRule {
+                      val cred1 = obj.optString("credential1", "").ifEmpty { obj.optString("botToken", "") }
+                      val cred2 = obj.optString("credential2", "").ifEmpty { obj.optString("chatId", "") }
+                      return ForwardRule(
+                          id = obj.optString("id", UUID.randomUUID().toString()),
+                          title = obj.optString("title", "قانون انتقال"),
+                          platform = obj.optString("platform", "BALE"),
+                          senders = obj.optString("senders", ""),
+                          credential1 = cred1,
+                          credential2 = cred2,
+                          enabled = obj.optBoolean("enabled", true)
+                      )
+                  }
+
+                  fun listToJsonString(rules: List<ForwardRule>): String {
+                      val arr = JSONArray()
+                      rules.forEach { arr.put(it.toJson()) }
+                      return arr.toString()
+                  }
+
+                  fun listFromJsonString(jsonStr: String?): MutableList<ForwardRule> {
+                      val list = mutableListOf<ForwardRule>()
+                      if (jsonStr.isNullOrBlank()) return list
+                      try {
+                          val arr = JSONArray(jsonStr)
+                          for (i in 0 until arr.length()) {
+                              list.add(fromJson(arr.getJSONObject(i)))
+                          }
+                      } catch (_: Exception) {
+                      }
+                      return list
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/custom/smsbale/RuleRepository.kt
+          package com.custom.smsbale
+
+          import android.content.Context
+
+          object RuleRepository {
+              private const val PREFS_NAME = "bale_sms_prefs"
+              private const val KEY_RULES = "forward_rules_json"
+              private const val KEY_ENABLED = "enabled"
+
+              fun isGlobalEnabled(context: Context): Boolean {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  return prefs.getBoolean(KEY_ENABLED, true)
+              }
+
+              fun setGlobalEnabled(context: Context, enabled: Boolean) {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+              }
+
+              fun getRules(context: Context): MutableList<ForwardRule> {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  val rawJson = prefs.getString(KEY_RULES, null)
+                  if (rawJson != null) {
+                      return ForwardRule.listFromJsonString(rawJson)
+                  }
+                  return mutableListOf()
+              }
+
+              fun saveRules(context: Context, rules: List<ForwardRule>) {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  prefs.edit().putString(KEY_RULES, ForwardRule.listToJsonString(rules)).apply()
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/custom/smsbale/KeepAliveService.kt
           package com.custom.smsbale
 
@@ -150,7 +255,7 @@ jobs:
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       val channel = NotificationChannel(
                           channelId,
-                          "سرویس انتقال پیامک به بله",
+                          "سرویس انتقال پیامک",
                           NotificationManager.IMPORTANCE_LOW
                       )
                       val manager = getSystemService(NotificationManager::class.java)
@@ -164,7 +269,7 @@ jobs:
                   }
                   val notification = builder
                       .setContentTitle("انتقال خودکار پیامک فعال است")
-                      .setContentText("آماده ارسال پیامک‌ها به بله حتی در حالت قفل گوشی")
+                      .setContentText("آماده ارسال به بله، تلگرام و واتس‌اپ")
                       .setSmallIcon(android.R.drawable.ic_dialog_email)
                       .setOngoing(true)
                       .build()
@@ -191,8 +296,7 @@ jobs:
           class BootReceiver : BroadcastReceiver() {
               override fun onReceive(context: Context, intent: Intent) {
                   if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-                      val prefs = context.getSharedPreferences("bale_sms_prefs", Context.MODE_PRIVATE)
-                      if (prefs.getBoolean("enabled", true)) {
+                      if (RuleRepository.isGlobalEnabled(context)) {
                           val serviceIntent = Intent(context, KeepAliveService::class.java)
                           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                               context.startForegroundService(serviceIntent)
@@ -217,19 +321,13 @@ jobs:
           import java.io.OutputStreamWriter
           import java.net.HttpURLConnection
           import java.net.URL
+          import java.net.URLEncoder
           import java.util.concurrent.Executors
 
           class SmsReceiver : BroadcastReceiver() {
               override fun onReceive(context: Context, intent: Intent) {
                   if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
-
-                  val prefs = context.getSharedPreferences("bale_sms_prefs", Context.MODE_PRIVATE)
-                  val isEnabled = prefs.getBoolean("enabled", true)
-                  val targetSendersRaw = prefs.getString("target_sender", "")?.trim().orEmpty()
-                  val botToken = prefs.getString("bot_token", "")?.trim().orEmpty()
-                  val chatId = prefs.getString("chat_id", "")?.trim().orEmpty()
-
-                  if (!isEnabled || targetSendersRaw.isEmpty() || botToken.isEmpty() || chatId.isEmpty()) return
+                  if (!RuleRepository.isGlobalEnabled(context)) return
 
                   val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
                   if (messages.isNullOrEmpty()) return
@@ -237,25 +335,27 @@ jobs:
                   val sender = messages[0].displayOriginatingAddress ?: return
                   val fullBody = messages.joinToString(separator = "") { it.messageBody ?: "" }
 
-                  val normalizedSender = sender.replace(" ", "").replace("-", "").lowercase()
-                  val allowedSenders = targetSendersRaw.split(",")
-                      .map { it.trim().replace(" ", "").replace("-", "").lowercase() }
-                      .filter { it.isNotEmpty() }
-
-                  val isMatch = allowedSenders.any { target ->
-                      target == "*" || normalizedSender == target || normalizedSender.endsWith(target)
+                  val activeRules = RuleRepository.getRules(context).filter { rule ->
+                      rule.enabled &&
+                          rule.senders.isNotBlank() &&
+                          rule.credential1.isNotBlank() &&
+                          rule.credential2.isNotBlank() &&
+                          matchesSender(sender, rule.senders)
                   }
-                  if (!isMatch) return
+
+                  if (activeRules.isEmpty()) return
 
                   val pendingResult = goAsync()
                   val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-                  val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmsToBale::SmsWakeLock")
-                  wakeLock.acquire(25_000L)
+                  val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmsToBale::MultiPlatformLock")
+                  wakeLock.acquire(45_000L)
 
                   Executors.newSingleThreadExecutor().execute {
                       try {
                           val formattedText = "📩 پیامک جدید از: $sender\n\n$fullBody"
-                          sendToBaleWithRetry(botToken, chatId, formattedText)
+                          for (rule in activeRules) {
+                              sendRuleWithRetry(rule, formattedText)
+                          }
                       } finally {
                           if (wakeLock.isHeld) wakeLock.release()
                           pendingResult.finish()
@@ -264,22 +364,70 @@ jobs:
               }
 
               companion object {
-                  fun sendToBaleWithRetry(botToken: String, chatId: String, text: String): Boolean {
+                  private fun normalize(input: String): String {
+                      val persianDigits = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
+                      val arabicDigits = charArrayOf('٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩')
+                      val sb = StringBuilder(input.length)
+                      for (ch in input) {
+                          val pIdx = persianDigits.indexOf(ch)
+                          val aIdx = arabicDigits.indexOf(ch)
+                          when {
+                              pIdx >= 0 -> sb.append(('0'.code + pIdx).toChar())
+                              aIdx >= 0 -> sb.append(('0'.code + aIdx).toChar())
+                              else -> sb.append(ch)
+                          }
+                      }
+                      return sb.toString().replace(" ", "").replace("-", "").lowercase()
+                  }
+
+                  fun matchesSender(rawSender: String, rawTargets: String): Boolean {
+                      val normalizedSender = normalize(rawSender)
+                      val targets = rawTargets
+                          .replace('،', ',')
+                          .replace('؛', ',')
+                          .replace(';', ',')
+                          .split(",")
+                          .map { normalize(it.trim()) }
+                          .filter { it.isNotEmpty() }
+
+                      return targets.any { target ->
+                          val cleanTarget = if (target.startsWith("09") && target.length == 11) {
+                              target.substring(1)
+                          } else {
+                              target
+                          }
+                          cleanTarget == "*" ||
+                              normalizedSender == cleanTarget ||
+                              normalizedSender.endsWith(cleanTarget)
+                      }
+                  }
+
+                  fun sendRuleWithRetry(rule: ForwardRule, text: String): Boolean {
                       repeat(3) { attempt ->
-                          if (sendToBale(botToken, chatId, text)) return true
+                          if (sendByRule(rule, text)) return true
                           if (attempt < 2) Thread.sleep(2500L)
                       }
                       return false
                   }
 
-                  fun sendToBale(botToken: String, chatId: String, text: String): Boolean {
+                  fun sendByRule(rule: ForwardRule, text: String): Boolean {
+                      val c1 = rule.credential1.trim()
+                      val c2 = rule.credential2.trim()
+                      return when (rule.platform) {
+                          "TELEGRAM" -> sendBotApi("https://api.telegram.org/bot$c1/sendMessage", c2, text)
+                          "WHATSAPP" -> sendWhatsAppCallMeBot(c1, c2, text)
+                          else -> sendBotApi("https://tapi.bale.ai/bot$c1/sendMessage", c2, text)
+                      }
+                  }
+
+                  private fun sendBotApi(endpoint: String, chatId: String, text: String): Boolean {
                       return try {
-                          val url = URL("https://tapi.bale.ai/bot$botToken/sendMessage")
+                          val url = URL(endpoint)
                           val conn = (url.openConnection() as HttpURLConnection).apply {
                               requestMethod = "POST"
                               setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                              connectTimeout = 10000
-                              readTimeout = 10000
+                              connectTimeout = 12000
+                              readTimeout = 12000
                               doOutput = true
                           }
                           val payload = JSONObject().apply {
@@ -293,7 +441,27 @@ jobs:
                           val code = conn.responseCode
                           conn.disconnect()
                           code in 200..299
-                      } catch (e: Exception) {
+                      } catch (_: Exception) {
+                          false
+                      }
+                  }
+
+                  private fun sendWhatsAppCallMeBot(phone: String, apiKey: String, text: String): Boolean {
+                      return try {
+                          val cleanPhone = phone.replace(" ", "").replace("-", "")
+                          val encPhone = URLEncoder.encode(cleanPhone, "UTF-8")
+                          val encText = URLEncoder.encode(text, "UTF-8")
+                          val encKey = URLEncoder.encode(apiKey, "UTF-8")
+                          val url = URL("https://api.callmebot.com/whatsapp.php?phone=$encPhone&text=$encText&apikey=$encKey")
+                          val conn = (url.openConnection() as HttpURLConnection).apply {
+                              requestMethod = "GET"
+                              connectTimeout = 12000
+                              readTimeout = 12000
+                          }
+                          val code = conn.responseCode
+                          conn.disconnect()
+                          code in 200..299
+                      } catch (_: Exception) {
                           false
                       }
                   }
@@ -307,9 +475,13 @@ jobs:
           import android.Manifest
           import android.annotation.SuppressLint
           import android.app.Activity
+          import android.app.AlertDialog
           import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
@@ -320,71 +492,44 @@ jobs:
           import java.util.concurrent.Executors
 
           class MainActivity : Activity() {
+
+              private lateinit var rulesContainer: LinearLayout
+              private val rules = mutableListOf<ForwardRule>()
+
               @SuppressLint("BatteryLife")
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
 
-                  val prefs = getSharedPreferences("bale_sms_prefs", Context.MODE_PRIVATE)
+                  rules.clear()
+                  rules.addAll(RuleRepository.getRules(this))
+
                   val scrollView = ScrollView(this)
-                  val layout = LinearLayout(this).apply {
+                  val rootLayout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       layoutDirection = View.LAYOUT_DIRECTION_RTL
-                      setPadding(48, 48, 48, 48)
+                      setPadding(36, 36, 36, 36)
+                  }
+
+                  val headerCard = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      background = createCardDrawable("#F4F8FB", "#B0C4DE")
+                      setPadding(32, 28, 32, 28)
                   }
 
                   val switchEnabled = Switch(this).apply {
-                      text = "فعال بودن انتقال خودکار پیامک"
-                      isChecked = prefs.getBoolean("enabled", true)
-                      textSize = 17f
-                  }
-
-                  val inputSender = EditText(this).apply {
-                      hint = "سرشماره مبدا (مثلاً 30001234 یا نام بانک)"
-                      setText(prefs.getString("target_sender", ""))
-                  }
-
-                  val inputToken = EditText(this).apply {
-                      hint = "توکن بازوی بله (Bot Token)"
-                      setText(prefs.getString("bot_token", ""))
-                  }
-
-                  val inputChatId = EditText(this).apply {
-                      hint = "شناسه چت یا گروه بله (Chat ID)"
-                      setText(prefs.getString("chat_id", ""))
-                  }
-
-                  val btnSave = Button(this).apply {
-                      text = "ذخیره و فعال‌سازی سرویس پس‌زمینه"
-                      setOnClickListener {
-                          val enabled = switchEnabled.isChecked
-                          prefs.edit()
-                              .putBoolean("enabled", enabled)
-                              .putString("target_sender", inputSender.text.toString().trim())
-                              .putString("bot_token", inputToken.text.toString().trim())
-                              .putString("chat_id", inputChatId.text.toString().trim())
-                              .apply()
-                          updateServiceState(enabled)
-                          Toast.makeText(this@MainActivity, "تنظیمات ذخیره و سرویس اجرا شد", Toast.LENGTH_SHORT).show()
+                      text = "فعال بودن کل سیستم انتقال پیامک"
+                      isChecked = RuleRepository.isGlobalEnabled(this@MainActivity)
+                      textSize = 16f
+                      setTypeface(null, Typeface.BOLD)
+                      setOnCheckedChangeListener { _, isChecked ->
+                          RuleRepository.setGlobalEnabled(this@MainActivity, isChecked)
+                          updateServiceState(isChecked)
                       }
                   }
 
-                  val btnTest = Button(this).apply {
-                      text = "ارسال پیام آزمایشی به بله"
-                      setOnClickListener {
-                          val token = inputToken.text.toString().trim()
-                          val chatId = inputChatId.text.toString().trim()
-                          if (token.isEmpty() || chatId.isEmpty()) {
-                              Toast.makeText(this@MainActivity, "ابتدا توکن و Chat ID را وارد کنید", Toast.LENGTH_SHORT).show()
-                              return@setOnClickListener
-                          }
-                          Executors.newSingleThreadExecutor().execute {
-                              val ok = SmsReceiver.sendToBale(token, chatId, "✅ اپلیکیشن اختصاصی با موفقیت به بله متصل شد.")
-                              runOnUiThread {
-                                  val msg = if (ok) "پیام آزمایشی در بله ارسال شد!" else "خطا در ارسال؛ توکن، Chat ID و اینترنت را بررسی کنید."
-                                  Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                              }
-                          }
-                      }
+                  val btnAddRule = Button(this).apply {
+                      text = "➕ افزودن قانون جدید (بله / تلگرام / واتس‌اپ)"
+                      setOnClickListener { showRuleDialog(null) }
                   }
 
                   val btnPerm = Button(this).apply {
@@ -407,20 +552,288 @@ jobs:
                       }
                   }
 
-                  layout.addView(switchEnabled)
-                  layout.addView(inputSender)
-                  layout.addView(inputToken)
-                  layout.addView(inputChatId)
-                  layout.addView(btnSave)
-                  layout.addView(btnTest)
-                  layout.addView(btnPerm)
-                  layout.addView(btnBattery)
+                  headerCard.addView(switchEnabled)
+                  headerCard.addView(btnAddRule)
+                  headerCard.addView(btnPerm)
+                  headerCard.addView(btnBattery)
 
-                  scrollView.addView(layout)
+                  val listTitle = TextView(this).apply {
+                      text = "لیست قوانین انتقال تعریف‌شده:"
+                      textSize = 16f
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(8, 36, 8, 16)
+                  }
+
+                  rulesContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                  }
+
+                  rootLayout.addView(headerCard)
+                  rootLayout.addView(listTitle)
+                  rootLayout.addView(rulesContainer)
+
+                  scrollView.addView(rootLayout)
                   setContentView(scrollView)
 
+                  renderRules()
                   requestNeededPermissions()
                   if (switchEnabled.isChecked) updateServiceState(true)
+              }
+
+              private fun renderRules() {
+                  rulesContainer.removeAllViews()
+
+                  if (rules.isEmpty()) {
+                      val emptyView = TextView(this).apply {
+                          text = "هنوز هیچ قانونی تعریف نشده است.\nروی دکمه «➕ افزودن قانون جدید» بزنید و پیام‌رسان مقصد را انتخاب کنید."
+                          textSize = 14f
+                          setTextColor(Color.DKGRAY)
+                          setPadding(24, 32, 24, 32)
+                          background = createCardDrawable("#FAFAFA", "#DDDDDD")
+                      }
+                      rulesContainer.addView(emptyView)
+                      return
+                  }
+
+                  for (rule in rules) {
+                      val card = LinearLayout(this).apply {
+                          orientation = LinearLayout.VERTICAL
+                          background = createCardDrawable(
+                              if (rule.enabled) "#FFFFFF" else "#F2F2F2",
+                              if (rule.enabled) "#4CAF50" else "#BBBBBB"
+                          )
+                          setPadding(28, 24, 28, 24)
+                          val params = LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.MATCH_PARENT,
+                              LinearLayout.LayoutParams.WRAP_CONTENT
+                          )
+                          params.setMargins(0, 0, 0, 24)
+                          layoutParams = params
+                      }
+
+                      val ruleSwitch = Switch(this).apply {
+                          text = "${rule.title} [${rule.platformLabel()}]"
+                          textSize = 15f
+                          setTypeface(null, Typeface.BOLD)
+                          isChecked = rule.enabled
+                          setOnCheckedChangeListener { _, isChecked ->
+                              val idx = rules.indexOfFirst { it.id == rule.id }
+                              if (idx >= 0) {
+                                  rules[idx] = rules[idx].copy(enabled = isChecked)
+                                  RuleRepository.saveRules(this@MainActivity, rules)
+                                  renderRules()
+                              }
+                          }
+                      }
+
+                      val destLabel = if (rule.platform == "WHATSAPP") {
+                          "📱 شماره واتس‌اپ: ${rule.credential1}"
+                      } else {
+                          "📤 شناسه مقصد: ${rule.credential2}"
+                      }
+
+                      val infoText = TextView(this).apply {
+                          text = "📥 سرشماره‌ها: ${rule.senders}\n$destLabel"
+                          textSize = 14f
+                          setTextColor(Color.parseColor("#333333"))
+                          setPadding(0, 12, 0, 16)
+                      }
+
+                      val actionsRow = LinearLayout(this).apply {
+                          orientation = LinearLayout.HORIZONTAL
+                      }
+
+                      val btnTest = Button(this).apply {
+                          text = "تست ارسال"
+                          setOnClickListener {
+                              Executors.newSingleThreadExecutor().execute {
+                                  val ok = SmsReceiver.sendByRule(
+                                      rule,
+                                      "✅ پیام آزمایشی برای قانون «${rule.title}» با موفقیت ارسال شد."
+                                  )
+                                  runOnUiThread {
+                                      val msg = if (ok) {
+                                          "ارسال آزمایشی در ${rule.platformLabel()} موفق بود!"
+                                      } else {
+                                          "خطا در ارسال؛ اطلاعات اتصال (و برای تلگرام فعال بودن VPN) را بررسی کنید."
+                                      }
+                                      Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                                  }
+                              }
+                          }
+                      }
+
+                      val btnEdit = Button(this).apply {
+                          text = "ویرایش"
+                          setOnClickListener { showRuleDialog(rule) }
+                      }
+
+                      val btnDelete = Button(this).apply {
+                          text = "حذف"
+                          setOnClickListener {
+                              AlertDialog.Builder(this@MainActivity)
+                                  .setTitle("حذف قانون")
+                                  .setMessage("آیا از حذف «${rule.title}» مطمئن هستید؟")
+                                  .setPositiveButton("بله، حذف شود") { _, _ ->
+                                      rules.removeAll { it.id == rule.id }
+                                      RuleRepository.saveRules(this@MainActivity, rules)
+                                      renderRules()
+                                  }
+                                  .setNegativeButton("انصراف", null)
+                                  .show()
+                          }
+                      }
+
+                      actionsRow.addView(btnTest)
+                      actionsRow.addView(btnEdit)
+                      actionsRow.addView(btnDelete)
+
+                      card.addView(ruleSwitch)
+                      card.addView(infoText)
+                      card.addView(actionsRow)
+
+                      rulesContainer.addView(card)
+                  }
+              }
+
+              private fun showRuleDialog(existingRule: ForwardRule?) {
+                  val dialogScroll = ScrollView(this)
+                  val dialogLayout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(44, 28, 44, 16)
+                  }
+
+                  val platformCodes = listOf("BALE", "TELEGRAM", "WHATSAPP")
+                  val platformNames = listOf(
+                      "بله (Bale) - کانال / گروه / چت",
+                      "تلگرام (Telegram) - کانال / گروه / چت",
+                      "واتس‌اپ شخصی (WhatsApp - CallMeBot)"
+                  )
+
+                  val spinnerPlatform = Spinner(this).apply {
+                      adapter = ArrayAdapter(
+                          this@MainActivity,
+                          android.R.layout.simple_spinner_dropdown_item,
+                          platformNames
+                      )
+                      val initialIndex = platformCodes.indexOf(existingRule?.platform ?: "BALE").coerceAtLeast(0)
+                      setSelection(initialIndex)
+                  }
+
+                  val inputTitle = EditText(this).apply {
+                      hint = "نام قانون (مثلاً: کانال حسابداری)"
+                      setText(existingRule?.title ?: "قانون ${rules.size + 1}")
+                  }
+
+                  val inputSenders = EditText(this).apply {
+                      hint = "سرشماره‌ها با ویرگول (مثلاً: 30001234, BankMelli یا *)"
+                      setText(existingRule?.senders.orEmpty())
+                  }
+
+                  val labelCred1 = TextView(this)
+                  val inputCred1 = EditText(this).apply {
+                      setText(existingRule?.credential1.orEmpty())
+                  }
+
+                  val labelCred2 = TextView(this)
+                  val inputCred2 = EditText(this).apply {
+                      setText(existingRule?.credential2.orEmpty())
+                  }
+
+                  spinnerPlatform.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                      override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                          when (platformCodes[position]) {
+                              "TELEGRAM" -> {
+                                  labelCred1.text = "توکن ربات تلگرام (Bot Token):"
+                                  inputCred1.hint = "توکن دریافتی از @BotFather"
+                                  labelCred2.text = "شناسه کانال، گروه یا چت تلگرام (Chat ID):"
+                                  inputCred2.hint = "مثلاً -100123456789 یا @channel"
+                              }
+                              "WHATSAPP" -> {
+                                  labelCred1.text = "شماره واتس‌اپ شما (با کد کشور):"
+                                  inputCred1.hint = "مثلاً +989121234567"
+                                  labelCred2.text = "کلید API دریافتی از CallMeBot:"
+                                  inputCred2.hint = "مثلاً 1234567"
+                              }
+                              else -> {
+                                  labelCred1.text = "توکن بازوی بله (Bot Token):"
+                                  inputCred1.hint = "توکن دریافتی از @botfather در بله"
+                                  labelCred2.text = "شناسه کانال، گروه یا چت بله (Chat ID):"
+                                  inputCred2.hint = "مثلاً -100123456 یا @channel"
+                              }
+                          }
+                      }
+
+                      override fun onNothingSelected(parent: AdapterView<*>?) {}
+                  }
+
+                  dialogLayout.addView(TextView(this).apply { text = "پیام‌رسان مقصد:" })
+                  dialogLayout.addView(spinnerPlatform)
+                  dialogLayout.addView(TextView(this).apply { text = "عنوان قانون:" })
+                  dialogLayout.addView(inputTitle)
+                  dialogLayout.addView(TextView(this).apply { text = "سرشماره‌های مبدا (جداشده با ویرگول):" })
+                  dialogLayout.addView(inputSenders)
+                  dialogLayout.addView(labelCred1)
+                  dialogLayout.addView(inputCred1)
+                  dialogLayout.addView(labelCred2)
+                  dialogLayout.addView(inputCred2)
+
+                  dialogScroll.addView(dialogLayout)
+
+                  AlertDialog.Builder(this)
+                      .setTitle(if (existingRule == null) "افزودن قانون جدید" else "ویرایش قانون")
+                      .setView(dialogScroll)
+                      .setPositiveButton("ذخیره قانون") { _, _ ->
+                          val selectedPlatform = platformCodes[spinnerPlatform.selectedItemPosition]
+                          val title = inputTitle.text.toString().trim().ifEmpty { "قانون ${rules.size + 1}" }
+                          val senders = inputSenders.text.toString().trim()
+                          val c1 = inputCred1.text.toString().trim()
+                          val c2 = inputCred2.text.toString().trim()
+
+                          if (senders.isEmpty() || c1.isEmpty() || c2.isEmpty()) {
+                              Toast.makeText(this, "لطفاً تمام کادرها را کامل وارد کنید", Toast.LENGTH_LONG).show()
+                              return@setPositiveButton
+                          }
+
+                          if (existingRule == null) {
+                              rules.add(
+                                  ForwardRule(
+                                      title = title,
+                                      platform = selectedPlatform,
+                                      senders = senders,
+                                      credential1 = c1,
+                                      credential2 = c2,
+                                      enabled = true
+                                  )
+                              )
+                          } else {
+                              val idx = rules.indexOfFirst { it.id == existingRule.id }
+                              if (idx >= 0) {
+                                  rules[idx] = existingRule.copy(
+                                      title = title,
+                                      platform = selectedPlatform,
+                                      senders = senders,
+                                      credential1 = c1,
+                                      credential2 = c2
+                                  )
+                              }
+                          }
+                          RuleRepository.saveRules(this, rules)
+                          updateServiceState(RuleRepository.isGlobalEnabled(this))
+                          renderRules()
+                          Toast.makeText(this, "قانون ذخیره شد", Toast.LENGTH_SHORT).show()
+                      }
+                      .setNegativeButton("انصراف", null)
+                      .show()
+              }
+
+              private fun createCardDrawable(fillHex: String, strokeHex: String): GradientDrawable {
+                  return GradientDrawable().apply {
+                      setColor(Color.parseColor(fillHex))
+                      setStroke(2, Color.parseColor(strokeHex))
+                      cornerRadius = 20f
+                  }
               }
 
               private fun updateServiceState(enabled: Boolean) {
